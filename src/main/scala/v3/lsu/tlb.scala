@@ -111,12 +111,13 @@ class NBDTLB(instruction: Boolean, lgMaxSize: Int, cfg: TLBConfig)(implicit edge
       } else {
         when (sectorTagMatch(vpn)) { valid(sectorIdx(vpn)) := false.B }
 
-        // For fragmented superpage mappings, we assume the worst (largest)
-        // case, and zap entries whose most-significant VPNs match
-         when (((tag ^ vpn) >> (pgLevelBits * (pgLevels - 1))) === 0.U) {
-           for ((v, e) <- valid zip entry_data)
-             when (e.fragmented_superpage) { v := false.B }
-         }
+      }
+      // For fragmented superpage mappings, we assume the worst (largest)
+      // case, and zap entries whose most-significant VPNs match.
+      // This also applies to the special entry with sub-page PMP boundaries.
+      when (((tag ^ vpn) >> (pgLevelBits * (pgLevels - 1))) === 0.U) {
+        for ((v, e) <- valid zip entry_data)
+          when (e.fragmented_superpage) { v := false.B }
       }
     }
     def invalidateNonGlobal() {
@@ -338,6 +339,12 @@ class NBDTLB(instruction: Boolean, lgMaxSize: Int, cfg: TLBConfig)(implicit edge
     newEntry.inNACCAgentRegion.foreach(_ := inNACCAgentRegion(refill_ppn << pgIdxBits))
     newEntry.naccBitmapTag.foreach(_ := io.ptw.resp.bits.naccBitmapTag.get)
     newEntry.fragmented_superpage := io.ptw.resp.bits.fragmented_superpage
+    if (boomParams.useNACC) {
+      when (newEntry.fragmented_superpage) {
+        assert(io.ptw.resp.bits.level === (pgLevels-1).U,
+          "NACC fragmented DTLB refill must cover one 4 KiB page")
+      }
+    }
 
     when (special_entry.nonEmpty.B && !io.ptw.resp.bits.homogeneous) {
       special_entry.foreach { e =>
