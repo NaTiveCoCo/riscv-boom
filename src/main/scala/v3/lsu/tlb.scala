@@ -59,6 +59,8 @@ class NBDTLB(instruction: Boolean, lgMaxSize: Int, cfg: TLBConfig)(implicit edge
 
     val level = UInt(log2Ceil(pgLevels).W)
     val tag = UInt(vpnBits.W)
+    val naccA = boomParams.useNACC.option(Bool())
+    def matchesA(a: Bool): Bool = naccA.map(_ === a).getOrElse(true.B)
     val data = Vec(nSectors, UInt(new EntryData().getWidth.W))
     val valid = Vec(nSectors, Bool())
     def entry_data = data.map(_.asTypeOf(new EntryData))
@@ -95,8 +97,9 @@ class NBDTLB(instruction: Boolean, lgMaxSize: Int, cfg: TLBConfig)(implicit edge
       }
     }
 
-    def insert(tag: UInt, level: UInt, entry: EntryData) {
+    def insert(tag: UInt, level: UInt, entry: EntryData, a: Bool) {
       this.tag := tag
+      naccA.foreach(_ := a)
       this.level := level.extract(log2Ceil(pgLevels - superpageOnly.toInt)-1, 0)
 
       val idx = sectorIdx(tag)
@@ -146,6 +149,7 @@ class NBDTLB(instruction: Boolean, lgMaxSize: Int, cfg: TLBConfig)(implicit edge
   val naccBareTagPPN = boomParams.useNACC.option(Reg(UInt(ppnBits.W)))
   val naccBareTag = boomParams.useNACC.option(Reg(UInt(NACCBitmapTag.Width.W)))
   val r_refill_tag = Reg(UInt(vpnBits.W))
+  val r_refill_a = boomParams.useNACC.option(Reg(Bool()))
   val r_superpage_repl_addr = Reg(UInt(log2Ceil(superpage_entries.size).W))
   val r_sectored_repl_addr = Reg(UInt(log2Ceil(sectored_entries.size).W))
   val r_sectored_hit_addr = Reg(UInt(log2Ceil(sectored_entries.size).W))
@@ -310,9 +314,9 @@ class NBDTLB(instruction: Boolean, lgMaxSize: Int, cfg: TLBConfig)(implicit edge
   val prot_x   = widthMap(w => fastCheck(_.executable, w) && pmp(w).io.x)
   val prot_eff = widthMap(w => fastCheck(Seq(RegionType.PUT_EFFECTS, RegionType.GET_EFFECTS) contains _.regionType, w))
 
-  val sector_hits = widthMap(w => VecInit(sectored_entries.map(_.sectorHit(vpn(w)))))
-  val superpage_hits = widthMap(w => VecInit(superpage_entries.map(_.hit(vpn(w)))))
-  val hitsVec = widthMap(w => VecInit(all_entries.map(vm_enabled(w) && _.hit(vpn(w)))))
+  val sector_hits = widthMap(w => VecInit(sectored_entries.map(e => e.matchesA(naccAgentMode) && e.sectorHit(vpn(w)))))
+  val superpage_hits = widthMap(w => VecInit(superpage_entries.map(e => e.matchesA(naccAgentMode) && e.hit(vpn(w)))))
+  val hitsVec = widthMap(w => VecInit(all_entries.map(e => vm_enabled(w) && e.matchesA(naccAgentMode) && e.hit(vpn(w)))))
   val real_hits = widthMap(w => hitsVec(w).asUInt)
   val hits = widthMap(w => Cat(!vm_enabled(w), real_hits(w)))
   val ppn = widthMap(w => Mux1H(hitsVec(w) :+ !vm_enabled(w), all_entries.map(_.ppn(vpn(w))) :+ vpn(w)(ppnBits-1, 0)))
@@ -348,19 +352,19 @@ class NBDTLB(instruction: Boolean, lgMaxSize: Int, cfg: TLBConfig)(implicit edge
 
     when (special_entry.nonEmpty.B && !io.ptw.resp.bits.homogeneous) {
       special_entry.foreach { e =>
-        e.insert(r_refill_tag, io.ptw.resp.bits.level, newEntry)
+        e.insert(r_refill_tag, io.ptw.resp.bits.level, newEntry, r_refill_a.getOrElse(false.B))
         if (boomParams.useNACC) when (invalidate_refill) { e.invalidate() }
       }
     }.elsewhen (io.ptw.resp.bits.level < (pgLevels-1).U) {
       for ((e, i) <- superpage_entries.zipWithIndex) when (r_superpage_repl_addr === i.U) {
-        e.insert(r_refill_tag, io.ptw.resp.bits.level, newEntry)
+        e.insert(r_refill_tag, io.ptw.resp.bits.level, newEntry, r_refill_a.getOrElse(false.B))
         if (boomParams.useNACC) when (invalidate_refill) { e.invalidate() }
       }
     }.otherwise {
       val waddr = Mux(r_sectored_hit, r_sectored_hit_addr, r_sectored_repl_addr)
       for ((e, i) <- sectored_entries.zipWithIndex) when (waddr === i.U) {
         when (!r_sectored_hit) { e.invalidate() }
-        e.insert(r_refill_tag, 0.U, newEntry)
+        e.insert(r_refill_tag, 0.U, newEntry, r_refill_a.getOrElse(false.B))
         if (boomParams.useNACC) when (invalidate_refill) { e.invalidate() }
       }
     }
@@ -598,6 +602,7 @@ class NBDTLB(instruction: Boolean, lgMaxSize: Int, cfg: TLBConfig)(implicit edge
   io.ptw.req.valid := state === s_request && !naccPendingPTWBlocked
   io.ptw.req.bits.valid := !io.kill
   io.ptw.req.bits.bits.addr := r_refill_tag
+  io.ptw.req.bits.bits.naccA.foreach(_ := r_refill_a.get)
   io.ptw.req.bits.bits.naccBitmapOnly.foreach(_ := r_naccBitmapOnly.getOrElse(false.B))
   io.ptw.req.bits.bits.naccBitmapPPN.foreach(_ := r_naccBitmapPPN.getOrElse(0.U))
   io.ptw.req.bits.bits.naccRootValidationOnly.foreach(_ := r_naccRootValidationOnly.getOrElse(false.B))
@@ -634,6 +639,7 @@ class NBDTLB(instruction: Boolean, lgMaxSize: Int, cfg: TLBConfig)(implicit edge
       when (io.req(w).fire && (tlb_miss(w) || naccBareBitmapMiss(w) || naccRootValidationMiss(w)) && state === s_ready) {
         state := s_request
         r_refill_tag := vpn(w)
+        r_refill_a.foreach(_ := naccAgentMode)
         val naccMetadataOnly = naccBareBitmapMiss(w) || naccRootValidationMiss(w)
         r_naccBitmapOnly.foreach(_ := naccMetadataOnly)
         r_naccBitmapPPN.foreach(_ := Mux(naccRootValidationMiss(w), io.ptw.ptbr.ppn, naccBarePPN(w)))

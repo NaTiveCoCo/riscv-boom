@@ -1107,11 +1107,6 @@ class BoomCore(roccCSRs: Seq[Seq[CustomCSR]])(implicit p: Parameters) extends Bo
 
   io.lsu.sfence := unq_exe_unit.io_sfence.get
   io.ifu.sfence := unq_exe_unit.io_sfence.get
-  when (csr.io.naccEntryFence) {
-    io.lsu.sfence := 0.U.asTypeOf(io.lsu.sfence)
-    io.lsu.sfence.valid := true.B
-    io.ifu.sfence := io.lsu.sfence
-  }
 
   // for critical path reasons, we aren't zero'ing this out if resp is not valid
   csr.io.rw.addr        := csr_resp.bits.addr

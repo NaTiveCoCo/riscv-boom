@@ -482,12 +482,6 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
       io.ifu.sfence := RegNext(io.lsu.exe(i).req.bits.sfence)
     }
   }
-  // ERET redirects two cycles later; invalidate before its first AS fetch.
-  io.lsu.naccEntryFence := csr.io.naccEntryFence
-  when (csr.io.naccEntryFence) {
-    io.ifu.sfence := 0.U.asTypeOf(io.ifu.sfence)
-    io.ifu.sfence.valid := true.B
-  }
 
   //-------------------------------------------------------------
   //-------------------------------------------------------------
