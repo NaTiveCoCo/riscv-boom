@@ -448,17 +448,48 @@ class NBDTLB(instruction: Boolean, lgMaxSize: Int, cfg: TLBConfig)(implicit edge
   } else {
     Fill(nPhysicalEntries + normal_entries(w).size, true.B)
   })
+  val bad_va = widthMap(w => if (!usingVM || (minPgLevels == pgLevels && vaddrBits == vaddrBitsExtended)) false.B else vm_enabled(w) && {
+    val nPgLevelChoices = pgLevels - minPgLevels + 1
+    val minVAddrBits = pgIdxBits + minPgLevels * pgLevelBits
+    (for (i <- 0 until nPgLevelChoices) yield {
+      val mask = ((BigInt(1) << vaddrBitsExtended) - (BigInt(1) << (minVAddrBits + i * pgLevelBits - 1))).U
+      val maskedVAddr = io.req(w).bits.vaddr & mask
+      io.ptw.ptbr.additionalPgLevels === i.U && !(maskedVAddr === 0.U || maskedVAddr === mask)
+    }).orR
+  })
+  // Evaluate the live grant on every translated data request, including TLB hits.
+  val grantSpanMatch = widthMap(w => if (boomParams.useNACC) {
+    require(vaddrBits == 39, "NACC I/O grants require Sv39 virtual addresses")
+    val cfg = io.ptw.customCSRs.asGrantConfigValue
+    val base = io.ptw.customCSRs.asGrantBaseValue
+    val end = io.ptw.customCSRs.asGrantEndValue
+    val grantWindowValid = cfg(0) && base < end && end <= (BigInt(1) << 38).U(64.W)
+    val grantContextValid = !instruction.B && vm_enabled(w) && !io.req(w).bits.passthrough && !bad_va(w) &&
+      priv === PRV.S.U && !naccAgentMode && io.ptw.status.sum &&
+      io.ptw.ptbr.mode(io.ptw.ptbr.mode.getWidth - 1) && io.ptw.ptbr.ppn === cfg(47, 4)
+    val reqStart64 = io.req(w).bits.vaddr(vaddrBits - 2, 0).padTo(64)
+    val reqBytes = 1.U(4.W) << io.req(w).bits.size
+    val reqEnd65 = reqStart64 +& reqBytes
+    grantWindowValid && grantContextValid && !io.req(w).bits.vaddr(vaddrBits - 1) &&
+      reqStart64 >= base && reqEnd65 <= end
+  } else false.B)
   val naccTagReadArray = widthMap(w => if (boomParams.useNACC) {
     val physicalTag = Mux(naccBareBitmapLookupRequired(w), naccBareTag.get, NACCBitmapTag.Normal.U)
     val physicalAllowed = !naccBareBitmapLookupRequired(w) || !naccBareTagHit(w) ||
       naccBitmapTagAllowsRead(physicalTag)
-    Cat(physicalAllowed, entries(w).map(e => naccBitmapTagAllowsRead(e.naccBitmapTag.get)).asUInt)
+    val entryAllowed = entries(w).map(e => naccBitmapTagAllowsRead(e.naccBitmapTag.get) ||
+      (e.naccBitmapTag.get === NACCBitmapTag.PrivateData.U && grantSpanMatch(w) &&
+        io.ptw.customCSRs.asGrantConfigValue(1)))
+    Cat(physicalAllowed, entryAllowed.asUInt)
   } else Fill(nPhysicalEntries + normal_entries(w).size, true.B))
   val naccTagWriteArray = widthMap(w => if (boomParams.useNACC) {
     val physicalTag = Mux(naccBareBitmapLookupRequired(w), naccBareTag.get, NACCBitmapTag.Normal.U)
     val physicalAllowed = !naccBareBitmapLookupRequired(w) || !naccBareTagHit(w) ||
       naccBitmapTagAllowsWrite(physicalTag)
-    Cat(physicalAllowed, entries(w).map(e => naccBitmapTagAllowsWrite(e.naccBitmapTag.get)).asUInt)
+    val entryAllowed = entries(w).map(e => naccBitmapTagAllowsWrite(e.naccBitmapTag.get) ||
+      (e.naccBitmapTag.get === NACCBitmapTag.PrivateData.U && grantSpanMatch(w) &&
+        io.ptw.customCSRs.asGrantConfigValue(2)))
+    Cat(physicalAllowed, entryAllowed.asUInt)
   } else Fill(nPhysicalEntries + normal_entries(w).size, true.B))
   val naccTagExecuteArray = widthMap(w => if (boomParams.useNACC) {
     val physicalTag = Mux(naccBareBitmapLookupRequired(w), naccBareTag.get, NACCBitmapTag.Normal.U)
@@ -478,15 +509,6 @@ class NBDTLB(instruction: Boolean, lgMaxSize: Int, cfg: TLBConfig)(implicit edge
   val prefetchable_array  = widthMap(w => Cat((cacheable(w) && homogeneous(w)) << (nPhysicalEntries-1), normal_entries(w).map(_.c).asUInt))
 
   val misaligned = widthMap(w => (io.req(w).bits.vaddr & (UIntToOH(io.req(w).bits.size) - 1.U)).orR)
-  val bad_va = widthMap(w => if (!usingVM || (minPgLevels == pgLevels && vaddrBits == vaddrBitsExtended)) false.B else vm_enabled(w) && {
-    val nPgLevelChoices = pgLevels - minPgLevels + 1
-    val minVAddrBits = pgIdxBits + minPgLevels * pgLevelBits
-    (for (i <- 0 until nPgLevelChoices) yield {
-      val mask = ((BigInt(1) << vaddrBitsExtended) - (BigInt(1) << (minVAddrBits + i * pgLevelBits - 1))).U
-      val maskedVAddr = io.req(w).bits.vaddr & mask
-      io.ptw.ptbr.additionalPgLevels === i.U && !(maskedVAddr === 0.U || maskedVAddr === mask)
-    }).orR
-  })
   // 与 rocket 侧一致：root tag 只有 `A=1` 时被 `naccRootAllowed` 消费，故只在那时才取。
   val naccRootValidationMiss = widthMap(w => boomParams.useNACC.B && vm_enabled(w) && !bad_va(w) &&
     naccAgentMode && naccRootInBitmapTarget && !naccRootTagKnown && !naccBitmapFatalApplies(w))

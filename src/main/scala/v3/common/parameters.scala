@@ -207,10 +207,21 @@ class BoomCustomCSRs(implicit p: Parameters) extends freechips.rocketchip.tile.C
   override def naccBitmapStorageBaseValue = getByIdOrElse(NACCCSRs.bitmapStorageBase, _.value, 0.U(xLen.W))
   override def naccBitmapTargetStartValue = getByIdOrElse(NACCCSRs.bitmapTargetStart, _.value, 0.U(xLen.W))
   override def naccBitmapTargetEndValue = getByIdOrElse(NACCCSRs.bitmapTargetEnd, _.value, 0.U(xLen.W))
+  override def asGrantBaseValue = getByIdOrElse(NACCCSRs.asgrantbase, _.value, 0.U(xLen.W))
+  override def asGrantEndValue = getByIdOrElse(NACCCSRs.asgrantend, _.value, 0.U(xLen.W))
+  override def asGrantConfigValue = getByIdOrElse(NACCCSRs.asgrantcfg, _.value, 0.U(xLen.W))
+  // Append to preserve existing custom CSR bundle indices.
+  private def naccGrantCSRs: Seq[CustomCSR] = if (tileParams.core.asInstanceOf[BoomCoreParams].useNACC) {
+    require(xLen == 64, "NACC I/O grants require RV64")
+    Seq(
+      CustomCSR(NACCCSRs.asgrantbase, (BigInt(1) << 64) - 1, Some(BigInt(0))),
+      CustomCSR(NACCCSRs.asgrantend, (BigInt(1) << 64) - 1, Some(BigInt(0))),
+      CustomCSR(NACCCSRs.asgrantcfg, NACCCSRs.grantConfigMask, Some(BigInt(0))))
+  } else Nil
   def marchid = CustomCSR.constant(CSRs.marchid, BigInt(2))
 
   override def decls: Seq[CustomCSR] =
-    super.decls ++ Seq(marchid) ++ asModeCSRs ++ naccAgentRegionCSRs ++ naccBitmapCSRs
+    super.decls ++ Seq(marchid) ++ asModeCSRs ++ naccAgentRegionCSRs ++ naccBitmapCSRs ++ naccGrantCSRs
 }
 
 /**
