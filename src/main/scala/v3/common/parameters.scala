@@ -218,10 +218,15 @@ class BoomCustomCSRs(implicit p: Parameters) extends freechips.rocketchip.tile.C
       CustomCSR(NACCCSRs.asgrantend, (BigInt(1) << 64) - 1, Some(BigInt(0))),
       CustomCSR(NACCCSRs.asgrantcfg, NACCCSRs.grantConfigMask, Some(BigInt(0))))
   } else Nil
+  private def naccSummaryCSRs: Seq[CustomCSR] = if (tileParams.core.asInstanceOf[BoomCoreParams].useNACC) {
+    require(xLen == 64, "NACC bitmap summaries require RV64")
+    // PTW owns the state; CSRFile only decodes commands and reads its result.
+    Seq(CustomCSR(NACCCSRs.bitmapSummary, BigInt(0), Some(BigInt(0))))
+  } else Nil
   def marchid = CustomCSR.constant(CSRs.marchid, BigInt(2))
 
   override def decls: Seq[CustomCSR] =
-    super.decls ++ Seq(marchid) ++ asModeCSRs ++ naccAgentRegionCSRs ++ naccBitmapCSRs ++ naccGrantCSRs
+    super.decls ++ Seq(marchid) ++ asModeCSRs ++ naccAgentRegionCSRs ++ naccBitmapCSRs ++ naccGrantCSRs ++ naccSummaryCSRs
 }
 
 /**

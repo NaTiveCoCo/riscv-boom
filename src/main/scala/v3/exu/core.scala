@@ -284,6 +284,12 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
     out.value := local.value
   }
 
+  if (boomParams.useNACC) {
+    val idx = custom_csrs.naccBitmapSummaryCSR
+    require(idx >= 0)
+    custom_csrs.csrs(idx).sdata := io.ptw.customCSRs.csrs(idx).sdata
+  }
+
   //val icache_blocked = !(io.ifu.fetchpacket.valid || RegNext(io.ifu.fetchpacket.valid))
   val icache_blocked = false.B
   csr.io.counters foreach { c => c.inc := RegNext(perfEvents.evaluate(c.eventSel)) }
@@ -520,6 +526,10 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
     decode_units(w).io.interrupt_cause := csr.io.interrupt_cause
 
     dec_uops(w) := decode_units(w).io.deq.uop
+    // Only RoCC consumes the expanded instruction after decode; debug_inst is separate.
+    if (!usingRoCC) {
+      dec_uops(w).inst := 0.U
+    }
   }
 
   //-------------------------------------------------------------
@@ -1009,7 +1019,6 @@ class BoomCore()(implicit p: Parameters) extends BoomModule
 
   csr.io.rw.addr        := csr_exe_unit.io.iresp.bits.uop.csr_addr
   csr.io.rw.cmd         := freechips.rocketchip.rocket.CSR.maskCmd(csr_exe_unit.io.iresp.valid, csr_rw_cmd)
-  csr.io.rw.inst.foreach(_ := csr_exe_unit.io.iresp.bits.uop.inst)
   csr.io.rw.wdata       := wb_wdata
 
   rob.io.csr_replay.valid := csr_exe_unit.io.iresp.valid && csr.io.rw_stall
