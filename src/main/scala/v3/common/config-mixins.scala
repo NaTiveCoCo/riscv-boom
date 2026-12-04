@@ -34,6 +34,18 @@ class WithNACCBoom extends Config((site, here, up) => {
   }
 })
 
+// M-Bitmap baseline: minimal 1-bit hardware physical-page bitmap + M-mode MPA/A world bit.
+class WithNACC1bBoom extends Config((site, here, up) => {
+  case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
+    case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(core = tp.tileParams.core.copy(
+      useNACC1b = true,
+      useVM = true,
+      pgLevels = 3
+    )))
+    case other => other
+  }
+})
+
 class WithBoomCommitLogPrintf extends Config((site, here, up) => {
   case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
     case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(core = tp.tileParams.core.copy(

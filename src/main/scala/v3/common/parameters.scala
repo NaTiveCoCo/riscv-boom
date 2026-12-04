@@ -93,6 +93,7 @@ case class BoomCoreParams(
   useVM: Boolean = true,
   useSCIE: Boolean = false,
   useNACC: Boolean = false,
+  useNACC1b: Boolean = false,
   useRVE: Boolean = false,
   useBPWatch: Boolean = false,
   clockGate: Boolean = false,
@@ -109,6 +110,7 @@ case class BoomCoreParams(
 ) extends freechips.rocketchip.tile.CoreParams
 {
   override def hasNACC: Boolean = useNACC
+  override def hasNACC1b: Boolean = useNACC1b
   override def traceCustom = Some(new BoomTraceBundle)
   val xLen = 64
   val haveFSDirty = true
@@ -159,14 +161,16 @@ class BoomCustomCSRs(implicit p: Parameters) extends freechips.rocketchip.tile.C
         CustomCSR(NACCCSRs.aedeleg, (BigInt(1) << xLen) - 1, Some(BigInt(0))),
         CustomCSR(NACCCSRs.aideleg, (BigInt(1) << xLen) - 1, Some(BigInt(0)))
       )
+    } else if (params.useNACC1b) {
+      // M-Bitmap baseline: M-mode-only 1-bit MPA world state CSR (no S/AS trap CSRs).
+      Seq(CustomCSR(NACCCSRs.asstatus, BigInt(1) << NACCStatus.MPA, Some(BigInt(0))))
     } else {
       Nil
     }
   }
 
-  private def naccPageAlignedCSRs(ids: Int*): Seq[CustomCSR] = {
-    val params = tileParams.core.asInstanceOf[BoomCoreParams]
-    if (params.useNACC) {
+  private def naccPageAlignedCSRs(enabled: Boolean, ids: Int*): Seq[CustomCSR] = {
+    if (enabled) {
       val pageOffsetBits = 12
       val pageAlignedAddressMask = (BigInt(1) << xLen) - (BigInt(1) << pageOffsetBits)
       ids.map(id => CustomCSR(id, pageAlignedAddressMask, Some(BigInt(0))))
@@ -175,12 +179,15 @@ class BoomCustomCSRs(implicit p: Parameters) extends freechips.rocketchip.tile.C
     }
   }
 
-  protected def naccAgentRegionCSRs = naccPageAlignedCSRs(NACCCSRs.sagent, NACCCSRs.eagent)
+  protected def naccAgentRegionCSRs = naccPageAlignedCSRs(
+    tileParams.core.asInstanceOf[BoomCoreParams].useNACC,
+    NACCCSRs.sagent, NACCCSRs.eagent)
 
   // PFN bitmap 的配置：storage base、target range 的起止（exclusive end）。
   // 三者都 4 KiB 对齐，由可信 M-mode 在进入不可信执行环境前配置完毕，之后不变。
   //
   protected def naccBitmapCSRs = naccPageAlignedCSRs(
+    tileParams.core.asInstanceOf[BoomCoreParams].hasAnyNACCBitmap,
     NACCCSRs.bitmapStorageBase, NACCCSRs.bitmapTargetStart, NACCCSRs.bitmapTargetEnd)
 
   override def chickenCSR = {
