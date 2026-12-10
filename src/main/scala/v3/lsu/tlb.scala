@@ -390,15 +390,17 @@ class NBDTLB(instruction: Boolean, lgMaxSize: Int, cfg: TLBConfig)(implicit edge
   val w_array      = widthMap(w => Cat(true.B, priv_rw_ok(w) & entries(w).map(_.sw).asUInt))
   val x_array      = widthMap(w => Cat(true.B, priv_x_ok(w)  & entries(w).map(_.sx).asUInt))
   val nacc_access_array = widthMap(w => if (boomParams.useNACC) {
-    // 仅可信 PTW 内部请求绕过 ordinary Agent/backing gate；PMP/PMA 仍在 prot_* 合取。
-    // 来源由 tile 仲裁器传入，不从当前 A 或 passthrough 单独推断。
+    // PTW PTE reads must never inherit AS physical privileges from the live A bit.
+    // Only M-mode bitmap reads bypass the protected-region gate; PMP/PMA still apply.
     val ptwAccess = io.naccPTW.get(w) && io.req(w).bits.passthrough
     when (io.req(w).valid && io.naccPTW.get(w)) {
       assert(io.req(w).bits.passthrough, "NACC PTW request must use a physical address")
     }
-    val physicalAccessAllowed = ptwAccess || (
-      (!inNACCAgentRegion(mpu_physaddr(w)) || naccPhysicalPrivilegeAllowed(w)) &&
-      (!overlapsNACCBitmapStorage(mpu_ppn(w), w) || naccPhysicalPrivilegeAllowed(w)))
+    val protectedRegionAllowed = Mux(ptwAccess, io.req(w).bits.prv === PRV.M.U,
+      naccPhysicalPrivilegeAllowed(w))
+    val physicalAccessAllowed =
+      (!inNACCAgentRegion(mpu_physaddr(w)) || protectedRegionAllowed) &&
+      (!overlapsNACCBitmapStorage(mpu_ppn(w), w) || protectedRegionAllowed)
     val entryAccessAllowed = (normal_entries(w).zip(ordinary_entries)).map { case (entry, tlbEntry) =>
       (!entry.inNACCAgentRegion.get || naccEntryPrivilegeAllowed) &&
         (!overlapsNACCBitmapStorage(tlbEntry.ppn(vpn(w)), w) || naccEntryPrivilegeAllowed)
