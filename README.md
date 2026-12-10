@@ -1,3 +1,6 @@
+> **NACRE Fork Note**: This repository is a NACRE-extended fork of SonicBOOM (BOOM v3) adding `A`-provenance DTLB isolation, byte-granular `I/O Grant Window`, CS-PTW M-only bypass, and `WithNACCBoom` / `WithNACC1bBoom` configs for [NaTiveCoCo/nacc_boom](https://github.com/NaTiveCoCo/nacc_boom).
+> See **[NACRE.md](./NACRE.md)** for the 10 modified files and diff commands (shared CSR/PTW/ITLB logic lives in [`rocket-chip`](https://github.com/NaTiveCoCo/rocket-chip/blob/NACRE-porting/NACRE.md)).
+
 ![](docs/figures/evolution.png)
 
 The Berkeley Out-of-Order RISC-V Processor [![CircleCI](https://circleci.com/gh/riscv-boom/riscv-boom.svg?style=svg)](https://circleci.com/gh/riscv-boom/riscv-boom)
