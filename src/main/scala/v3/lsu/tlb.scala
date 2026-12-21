@@ -262,11 +262,20 @@ class NBDTLB(instruction: Boolean, lgMaxSize: Int, cfg: TLBConfig)(implicit edge
         NACCBitmapTag.Normal.U -> true.B,
         NACCBitmapTag.RootL0.U -> true.B,
         NACCBitmapTag.PrivateData.U -> (priv === PRV.M.U || naccAgentMode),
-        NACCBitmapTag.PrivateCopyPending.U ->
-          (priv === PRV.M.U || (naccAgentMode && priv === PRV.S.U))))
+        NACCBitmapTag.ImmutableRO.U -> true.B))
     }
   }
-  def naccBitmapTagAllowsWrite(tag: UInt): Bool = naccBitmapTagAllowsRead(tag)
+  def naccBitmapTagAllowsWrite(tag: UInt): Bool = {
+    if (boomParams.useNACC1b) {
+      tag === 0.U || priv === PRV.M.U || naccAgentMode
+    } else {
+      MuxLookup(tag, false.B)(Seq(
+        NACCBitmapTag.Normal.U -> true.B,
+        NACCBitmapTag.RootL0.U -> true.B,
+        NACCBitmapTag.PrivateData.U -> (priv === PRV.M.U || naccAgentMode),
+        NACCBitmapTag.ImmutableRO.U -> (priv === PRV.M.U)))
+    }
+  }
   def naccBitmapTagAllowsExecute(tag: UInt): Bool = {
     if (boomParams.useNACC1b) {
       tag === 0.U || priv === PRV.M.U || naccAgentMode
@@ -275,7 +284,7 @@ class NBDTLB(instruction: Boolean, lgMaxSize: Int, cfg: TLBConfig)(implicit edge
         NACCBitmapTag.Normal.U -> true.B,
         NACCBitmapTag.RootL0.U -> (priv === PRV.M.U),
         NACCBitmapTag.PrivateData.U -> (priv === PRV.M.U || naccAgentMode),
-        NACCBitmapTag.PrivateCopyPending.U -> (priv === PRV.M.U)))
+        NACCBitmapTag.ImmutableRO.U -> true.B))
     }
   }
   // Bare最终physical PFN与TLBResp.paddr使用同一截断宽度，不能携带virtual高位。
@@ -560,19 +569,12 @@ class NBDTLB(instruction: Boolean, lgMaxSize: Int, cfg: TLBConfig)(implicit edge
   val cmd_write          = widthMap(w => isWrite(io.req(w).bits.cmd))
   val cmd_write_perms    = widthMap(w => cmd_write(w) ||
     coreParams.haveCFlush.B && io.req(w).bits.cmd === M_FLUSH_ALL) // not a write, but needs write permissions
-  val naccRootReadDenied = widthMap(w => boomParams.useNACC.B && !bad_va(w) && cmd_read(w) &&
-    ((~naccRootReadArray(w)) & hits(w)).orR)
-  val naccRootWriteDenied = widthMap(w => boomParams.useNACC.B && !bad_va(w) && cmd_write_perms(w) &&
-    ((~naccRootWriteArray(w)) & hits(w)).orR)
-  val naccTagReadDenied = widthMap(w => boomParams.hasAnyNACCBitmap.B && !bad_va(w) && cmd_read(w) &&
-    ((~naccTagReadArray(w)) & hits(w)).orR)
-  val naccTagWriteDenied = widthMap(w => boomParams.hasAnyNACCBitmap.B && !bad_va(w) && cmd_write_perms(w) &&
-    ((~naccTagWriteArray(w)) & hits(w)).orR)
-  val naccTagExecuteDenied = widthMap(w => boomParams.hasAnyNACCBitmap.B && instruction.B && !bad_va(w) &&
-    ((~naccTagExecuteArray(w)) & hits(w)).orR)
-  val naccTagPolicyDenied = widthMap(w => naccRootReadDenied(w) || naccRootWriteDenied(w) ||
-    naccTagReadDenied(w) || naccTagWriteDenied(w) || naccTagExecuteDenied(w))
-
+  val naccImmutableROArray = widthMap(w => if (boomParams.useNACC) {
+    val physicalTag = Mux(naccBareBitmapLookupRequired(w), naccBareTag.get, 0.U(coreParams.naccBitmapTagWidth.W))
+    val physicalIsRO = naccBareBitmapLookupRequired(w) && naccBareTagHit(w) &&
+      physicalTag === NACCBitmapTag.ImmutableRO.U
+    Cat(physicalIsRO, entries(w).map(e => e.naccBitmapTag.get === NACCBitmapTag.ImmutableRO.U).asUInt)
+  } else 0.U((nPhysicalEntries + normal_entries(w).size).W))
   val lrscAllowed = widthMap(w => Mux((usingDataScratchpad || usingAtomicsOnlyForIO).B, 0.U, c_array(w)))
   val ae_array = widthMap(w =>
     Mux(misaligned(w), eff_array(w), 0.U) |
@@ -593,6 +595,21 @@ class NBDTLB(instruction: Boolean, lgMaxSize: Int, cfg: TLBConfig)(implicit edge
   val pf_ld_array = widthMap(w => Mux(cmd_read(w)       , ~(r_array(w) | ptw_ae_array(w)), 0.U))
   val pf_st_array = widthMap(w => Mux(cmd_write_perms(w), ~(w_array(w) | ptw_ae_array(w)), 0.U))
   val pf_inst_array = widthMap(w => ~(x_array(w) | ptw_ae_array(w)))
+  val naccRootReadDenied = widthMap(w => boomParams.useNACC.B && !bad_va(w) && cmd_read(w) &&
+    ((~naccRootReadArray(w)) & hits(w)).orR)
+  val naccRootWriteDenied = widthMap(w => boomParams.useNACC.B && !bad_va(w) && cmd_write_perms(w) &&
+    ((~naccRootWriteArray(w)) & hits(w)).orR)
+  val naccTagReadDenied = widthMap(w => boomParams.hasAnyNACCBitmap.B && !bad_va(w) && cmd_read(w) &&
+    ((~naccTagReadArray(w)) & hits(w)).orR)
+  // For non-M writes to IMMUTABLE_RO, preserve the standard Store Page Fault
+  // when PTE write/A/D checks fail (pf_st_array). Raise a Store/AMO Access Fault
+  // once those checks pass or in Bare mode.
+  val naccTagWriteDenied = widthMap(w => boomParams.hasAnyNACCBitmap.B && !bad_va(w) && cmd_write_perms(w) &&
+    ((~naccTagWriteArray(w)) & ~(naccImmutableROArray(w) & pf_st_array(w)) & hits(w)).orR)
+  val naccTagExecuteDenied = widthMap(w => boomParams.hasAnyNACCBitmap.B && instruction.B && !bad_va(w) &&
+    ((~naccTagExecuteArray(w)) & hits(w)).orR)
+  val naccTagPolicyDenied = widthMap(w => naccRootReadDenied(w) || naccRootWriteDenied(w) ||
+    naccTagReadDenied(w) || naccTagWriteDenied(w) || naccTagExecuteDenied(w))
 
   val tlb_hit = widthMap(w => real_hits(w).orR)
   val tlb_miss = widthMap(w =>
